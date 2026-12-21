@@ -10,7 +10,7 @@ Usage:
   python profile_cards.py --placeholder
   python profile_cards.py --mock       # sample data, for local design checks
 """
-import os, sys, json, math, datetime as dt, urllib.request
+import os, re, sys, json, math, datetime as dt, urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 os.environ.setdefault("SVGKIT_FONT_DIR", os.path.join(HERE, "fonts"))
@@ -73,6 +73,37 @@ def gql(query, **variables):
     return data["data"]
 
 
+def public_calendar():
+    """Day counts exactly as the public profile graph shows them.
+
+    The Actions GITHUB_TOKEN can miss recent days (for example work in private repos)
+    that github.com/<user> already shows, which made the streak card drop to 0.
+    Returns {} on any problem, so the API data is still used.
+    """
+    try:
+        req = urllib.request.Request(f"https://github.com/users/{USER}/contributions",
+                                     headers={"User-Agent": "profile-cards"})
+        with urllib.request.urlopen(req, timeout=40) as r:
+            html = r.read().decode("utf-8", "replace")
+    except Exception as e:
+        print("::warning::Public contribution calendar not read:", e)
+        return {}
+    tips = {}
+    for attrs, text in re.findall(r"<tool-tip\b([^>]*)>(.*?)</tool-tip>", html, re.S):
+        tip_for = re.search(r'\bfor="([^"]+)"', attrs)
+        if tip_for:
+            n = re.search(r"([\d,]+) contributions?", text)
+            tips[tip_for.group(1)] = int(n.group(1).replace(",", "")) if n else 0
+    days = {}
+    for td in re.findall(r"<td\b[^>]*\bdata-date=[^>]*>", html):
+        date = re.search(r'data-date="(\d{4}-\d{2}-\d{2})"', td)
+        cell = re.search(r'\bid="([^"]+)"', td)
+        if date and cell and cell.group(1) in tips:
+            days[dt.date.fromisoformat(date.group(1))] = tips[cell.group(1)]
+    print(f"public calendar: {len(days)} days read")
+    return days
+
+
 def fetch():
     u = gql(Q_MAIN, login=USER)["user"]
     days, total = {}, 0
@@ -85,6 +116,11 @@ def fetch():
         for w in cal["weeks"]:
             for d in w["contributionDays"]:
                 days[dt.date.fromisoformat(d["date"])] = d["contributionCount"]
+    # fill days the API missed with what the public profile graph shows
+    for day, count in public_calendar().items():
+        if count > days.get(day, 0):
+            days[day] = count
+    total = sum(days.values())
     repos = u["repositories"]["nodes"]
     langs = {}
     for r in repos:
